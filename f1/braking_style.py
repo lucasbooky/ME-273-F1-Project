@@ -108,3 +108,39 @@ def braking_style_table(session_key, driver_numbers, name_fn):
         if row is not None:
             rows.append(row)
     return pd.DataFrame(rows)
+
+
+def measure_braking(session_key, driver_number, prefix, laps, lap_numbers):
+    """Braking numbers for one driver, using only the laps in lap_numbers.
+
+    Matches the "measure" signature that compare_style.py expects.
+    """
+    car = get_car_data(session_key, driver_number, f"{prefix}_car_{driver_number}")
+    laps = laps[laps["lap_number"].isin(lap_numbers)]
+
+    zone_tables = []
+    for lap in laps.itertuples():
+        end = lap.date_start + pd.Timedelta(seconds=lap.lap_duration)
+        lap_car = car[(car["date"] >= lap.date_start) & (car["date"] < end)].reset_index(drop=True)
+        zone_tables.append(zone_metrics(lap_car, find_braking_zones(lap_car)))
+    zones = pd.concat(zone_tables, ignore_index=True)
+
+    return {
+        "zones_per_lap": len(zones) / len(laps),
+        "avg_duration": zones["duration"].mean(),
+        "avg_decel_rate": zones["decel_rate"].mean(),
+        "decel_consistency": zones["decel_rate"].std(),
+    }
+
+
+def add_aggression_score(table, z_score):
+    """Add an "aggression" column (high = hard, short braking) and sort by it.
+
+    Harder deceleration, shorter braking and more variation all raise the score.
+    Drivers with no numbers keep an empty score and go to the bottom.
+    """
+    table = table.copy()
+    table["aggression"] = (z_score(table["avg_decel_rate"])
+                           - z_score(table["avg_duration"])
+                           + z_score(table["decel_consistency"])) / 3
+    return table.sort_values("aggression", ascending=False).reset_index(drop=True)
