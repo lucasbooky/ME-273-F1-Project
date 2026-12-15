@@ -5,17 +5,12 @@ from f1.fetch import get, get_cached, endpoint_reference, top_drivers
 
 
 def get_race_window(session_key, driver_number):
-    """Return (race_start, race_end) timestamps for one driver in a session."""
+    """Return (race_start, race_end) as the API's own timestamp strings."""
     laps = get("laps", session_key=session_key, driver_number=driver_number)
-    laps["date_start"] = pd.to_datetime(laps["date_start"], utc=True)
-    laps = laps.sort_values("lap_number").reset_index(drop=True)
+    laps = laps.dropna(subset=["date_start"]).sort_values("lap_number")
 
-    # Race start = start of lap 1
-    race_start = laps.loc[0, "date_start"]
-
-    # Race end = start of the final lap + that lap's duration (in seconds)
-    last_lap = laps.iloc[-1]
-    race_end = last_lap["date_start"] + pd.to_timedelta(last_lap["lap_duration"], unit="s")
+    race_start = laps["date_start"].iloc[0]   # start of the first lap
+    race_end = laps["date_start"].iloc[-1]    # start of the final lap, so the final lap is dropped
 
     return race_start, race_end
 
@@ -26,13 +21,10 @@ def calculate_curvature(session_key, driver_number):
     # Fetch location data for the specified session and driver
     location_Data_XY = get("location", session_key=session_key, driver_number=driver_number)
 
-    # Sort the data by timestamp to ensure correct order and resets row indices after sorting
+     # Sort the data by timestamp to ensure correct order and resets row indices after sorting
     location_Data_XY = location_Data_XY.sort_values("date").reset_index(drop=True)
 
-    # Convert to datetimes so they compare correctly with the lap timestamps
-    location_Data_XY["date"] = pd.to_datetime(location_Data_XY["date"], utc=True)
-
-    # Keep only points between the start and end of the race
+    # Keep only points between the start of lap 1 and the start of the final lap
     race_start, race_end = get_race_window(session_key, driver_number)
     location_Data_XY = location_Data_XY[
         (location_Data_XY["date"] >= race_start) &
@@ -77,7 +69,7 @@ def calculate_curvature(session_key, driver_number):
     return location_Data_XY 
 
 
-def identify_corners(curvature_data, curvature_threshold=0.001, min_corner_points=5, max_gap_points=3):
+def identify_corners(curvature_data, curvature_threshold=0.001, min_corner_points=5, max_gap_points=5):
     """Labels each point as part of a corner or not. Corner runs shorter than min_corner_points are removed as noise, and gaps shorter than max_gap_points inside a corner are filled in. Returns the DataFrame with a boolean 'corner' column."""
 
     # Raw per-point check against the threshold

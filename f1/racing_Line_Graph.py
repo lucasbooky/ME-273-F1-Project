@@ -22,24 +22,21 @@ def plot_track(session_key, driver_number):
     return df
 
 
-def plot_corners(session_key, driver_number, curvature_threshold, start=None, end=None):
+def plot_corners(session_key, driver_number, curvature_threshold, start=None, end=None,
+                 min_corner_points=5, max_gap_points=3):
     """Plot the racing line for a driver and highlight points identified as corners.
 
     start / end are optional timestamps (e.g. "2026-03-15T14:05:00") to limit the plot
     to a single lap or time window.
     """
     df = calculate_curvature(session_key, driver_number)
-    df = identify_corners(df, curvature_threshold)
+    df = identify_corners(df, curvature_threshold, min_corner_points, max_gap_points)
 
     # Optionally restrict to a time window (e.g. one lap)
-    if start is not None or end is not None:
-        dates = pd.to_datetime(df["date"])
-        mask = pd.Series(True, index=df.index)
-        if start is not None:
-            mask &= dates >= pd.to_datetime(start)
-        if end is not None:
-            mask &= dates <= pd.to_datetime(end)
-        df = df[mask]
+    if start is not None:
+        df = df[df["date"] >= start]
+    if end is not None:
+        df = df[df["date"] <= end]
 
     corners = df[df["corner"]]
 
