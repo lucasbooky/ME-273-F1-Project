@@ -1,66 +1,50 @@
-"""Braking-style metrics: how often, how long, and how hard a driver brakes.
-
-Complements the racing-line curvature work (which looks at the *shape* of the
-path a driver takes through corners, using x/y location data) by looking at a
-*control input* instead: the brake pedal and how fast speed drops while it's
-pressed. Uses car_data, not location.
-"""
+# Braking style: how often, how long, and how hard a driver brakes.
+# We use the car_data telemetry (speed and brake) from OpenF1.
 import pandas as pd
 from f1.fetch import get_cached
 
 
 def get_car_data(session_key, driver_number, name):
-    """Fetch (and cache) brake/speed telemetry for one driver, sorted by time."""
+    # Download (or load from the cache) the speed/brake telemetry for one driver
     car = get_cached(name, "car_data", session_key=session_key, driver_number=driver_number)
-    car["date"] = pd.to_datetime(car["date"], format="ISO8601")
-    car = car.sort_values("date").reset_index(drop=True)
+    car["date"] = pd.to_datetime(car["date"], format="ISO8601")   # text -> real timestamps
+    car = car.sort_values("date").reset_index(drop=True)          # put rows in time order
     return car
 
 
 def find_braking_zones(car_data):
-    """Find each stretch of consecutive rows where the brake is pressed.
+    # A braking zone is a stretch of rows in a row where the brake is pressed.
+    # The brake column is 0 when off and 100 when on.
+    # Returns a list of (start_row, end_row) pairs, one per zone.
+    brake = car_data["brake"].to_numpy()
 
-    `brake` is 100 while the pedal is pressed, 0 while it isn't. Returns a
-    list of (start_index, end_index) pairs, one per braking zone, as indices
-    into car_data.
-
-    This is written as an explicit loop so the logic is easy to follow: walk
-    through the rows and note where a braking zone starts and ends. (A
-    vectorized version is possible too — np.diff on a boolean "is braking"
-    array finds the same start/end points without the loop — but the loop
-    version reads closer to the plain description above.)
-    """
-    is_braking = car_data["brake"].to_numpy() > 0
     zones = []
-    start = None
-    for i, braking in enumerate(is_braking):
-        if braking and start is None:
-            start = i                      # zone begins here
-        elif not braking and start is not None:
-            zones.append((start, i - 1))   # zone just ended at the previous row
+    start = None                           # None means we are not braking right now
+    for i in range(len(brake)):
+        if brake[i] > 0 and start is None:
+            start = i                      # the brake just went on, a zone starts
+        elif brake[i] == 0 and start is not None:
+            zones.append((start, i - 1))   # the brake just went off, the zone ended on the row before
             start = None
-    if start is not None:                  # still braking on the last sample
-        zones.append((start, len(is_braking) - 1))
+
+    if start is not None:                  # still braking when the data ended
+        zones.append((start, len(brake) - 1))
     return zones
 
 
 def zone_metrics(car_data, zones):
-    """One row per braking zone: how long it lasted and how hard they braked.
-
-    - duration: seconds spent on the brake
-    - speed_drop: km/h lost from the start to the end of the zone
-    - decel_rate: average km/h lost per second (bigger = harder braking)
-    """
+    # Measure every braking zone. Returns a table with one row per zone:
+    #   duration   - seconds spent braking
+    #   speed_drop - km/h lost from the start to the end of the zone
+    #   decel_rate - speed_drop / duration, so bigger means harder braking
     rows = []
     for start, end in zones:
         duration = (car_data.loc[end, "date"] - car_data.loc[start, "date"]).total_seconds()
         if duration <= 0:
-            continue                       # single-sample zone, nothing to measure
+            continue                       # a one-sample zone has no length to measure
 
         speed_drop = car_data.loc[start, "speed"] - car_data.loc[end, "speed"]
         rows.append({
-            "start_index": start,
-            "end_index": end,
             "duration": duration,
             "speed_drop": speed_drop,
             "decel_rate": speed_drop / duration,
@@ -68,79 +52,43 @@ def zone_metrics(car_data, zones):
     return pd.DataFrame(rows)
 
 
-def braking_style(session_key, driver_number, name):
-    """Summarize one driver's braking style in a session as a single dict.
-
-    n_brake_zones    -- how many separate times they got on the brake (frequency)
-    avg_duration     -- typical length of a braking zone, in seconds
-    avg_decel_rate   -- typical braking intensity, in km/h lost per second
-    decel_consistency-- std dev of decel_rate across zones (low = brakes the
-                         same way every time, high = erratic/inconsistent)
-
-    Returns None if the driver never braked (shouldn't happen for a full race).
-    """
-    car = get_car_data(session_key, driver_number, name)
-    zones = find_braking_zones(car)
-    metrics = zone_metrics(car, zones)
-
-    if metrics.empty:
-        return None
-
-    return {
-        "driver_number": driver_number,
-        "n_brake_zones": len(metrics),
-        "avg_duration": metrics["duration"].mean(),
-        "avg_decel_rate": metrics["decel_rate"].mean(),
-        "decel_consistency": metrics["decel_rate"].std(),
-    }
-
-
-def braking_style_table(session_key, driver_numbers, name_fn):
-    """braking_style() for several drivers at once, as one DataFrame.
-
-    `name_fn` turns a driver number into the cache name used for that
-    driver's car_data, e.g. `lambda num: f"aus2025_car_{num}"`, matching how
-    the notebook already caches each driver's telemetry.
-    """
-    rows = []
-    for num in driver_numbers:
-        row = braking_style(session_key, num, name_fn(num))
-        if row is not None:
-            rows.append(row)
-    return pd.DataFrame(rows)
-
-
 def measure_braking(session_key, driver_number, prefix, laps, lap_numbers):
-    """Braking numbers for one driver, using only the laps in lap_numbers.
-
-    Matches the "measure" signature that compare_style.py expects.
-    """
+    # Braking numbers for ONE driver, using only the laps in lap_numbers.
+    # compare_style.py calls this function for every driver.
     car = get_car_data(session_key, driver_number, f"{prefix}_car_{driver_number}")
     laps = laps[laps["lap_number"].isin(lap_numbers)]
 
-    zone_tables = []
+    # Look at one lap at a time so a zone never runs across the start/finish line
+    all_zones = []
     for lap in laps.itertuples():
-        end = lap.date_start + pd.Timedelta(seconds=lap.lap_duration)
-        lap_car = car[(car["date"] >= lap.date_start) & (car["date"] < end)].reset_index(drop=True)
-        zone_tables.append(zone_metrics(lap_car, find_braking_zones(lap_car)))
-    zones = pd.concat(zone_tables, ignore_index=True)
+        lap_end = lap.date_start + pd.Timedelta(seconds=lap.lap_duration)
+        in_lap = (car["date"] >= lap.date_start) & (car["date"] < lap_end)
+        lap_car = car[in_lap].reset_index(drop=True)
+
+        zones = find_braking_zones(lap_car)
+        all_zones.append(zone_metrics(lap_car, zones))
+    zones = pd.concat(all_zones, ignore_index=True)
 
     return {
-        "zones_per_lap": len(zones) / len(laps),
-        "avg_duration": zones["duration"].mean(),
-        "avg_decel_rate": zones["decel_rate"].mean(),
-        "decel_consistency": zones["decel_rate"].std(),
+        "zones_per_lap": len(zones) / len(laps),           # how often they brake
+        "avg_duration": zones["duration"].mean(),          # how long they brake (s)
+        "avg_decel_rate": zones["decel_rate"].mean(),      # how hard they brake (km/h per s)
+        "decel_consistency": zones["decel_rate"].std(),    # how much the hardness varies
     }
 
 
 def add_aggression_score(table, z_score):
-    """Add an "aggression" column (high = hard, short braking) and sort by it.
-
-    Harder deceleration, shorter braking and more variation all raise the score.
-    Drivers with no numbers keep an empty score and go to the bottom.
-    """
+    # Combine three numbers into one aggression score (high = aggressive).
+    #   harder braking   -> more aggressive (+)
+    #   shorter braking  -> more aggressive (-, because a LONGER time is smoother)
+    #   more variation   -> more aggressive (+)
+    # z_score puts each number on the same scale so they can be averaged.
     table = table.copy()
-    table["aggression"] = (z_score(table["avg_decel_rate"])
-                           - z_score(table["avg_duration"])
-                           + z_score(table["decel_consistency"])) / 3
-    return table.sort_values("aggression", ascending=False).reset_index(drop=True)
+    hard = z_score(table["avg_decel_rate"])
+    short = -z_score(table["avg_duration"])
+    varied = z_score(table["decel_consistency"])
+    table["aggression"] = (hard + short + varied) / 3
+
+    # Most aggressive driver first
+    table = table.sort_values("aggression", ascending=False)
+    return table.reset_index(drop=True)
