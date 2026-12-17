@@ -105,8 +105,14 @@ def compare_cornering(year, race, count):
         "drivers",
         session_key=session_key,
     )
+    results = get_cached(
+        f"{prefix}_session_result",
+        "session_result",
+        session_key=session_key,
+    )
     names = dict(zip(drivers["driver_number"], drivers["name_acronym"]))
     full_names = dict(zip(drivers["driver_number"], drivers["full_name"].str.title()))
+    placements = dict(zip(results["driver_number"], results["position"]))
     entered = [num for num in driver_numbers if num in names]
 
     if not entered:
@@ -126,6 +132,7 @@ def compare_cornering(year, race, count):
             "driver_number": driver_number,
             "driver": names[driver_number],
             "full_name": full_names[driver_number],
+            "race_placement": placements[driver_number],
         })
         rows.append(row)
 
@@ -134,6 +141,7 @@ def compare_cornering(year, race, count):
         "driver_number",
         "driver",
         "full_name",
+        "race_placement",
         "average_corner_speed",
         "average_entry_speed",
         "average_exit_speed",
