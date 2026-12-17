@@ -80,9 +80,9 @@ def ask_metric():
 def ask_analysis():
     """Ask whether to compare braking or cornering analytics."""
     print("\nAnalyses:")
-    print("  1. driving style (braking or handling)")
+    print("  1. driving style (braking or steering)")
     print("  2. cornering analytics")
-    print("  3. style map (braking + handling together)")
+    print("  3. style map (braking + steering together)")
     while True:
         choice = input("Choose a number: ").strip()
         if choice == "1":
