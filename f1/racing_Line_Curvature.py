@@ -1,7 +1,7 @@
 import requests
 import pandas as pd
 import numpy as np
-from f1.fetch import get, get_cached, endpoint_reference, top_drivers
+from f1.fetch import get
 
 
 def get_race_window(session_key, driver_number):
@@ -66,7 +66,63 @@ def calculate_curvature(session_key, driver_number):
     # Add curvature values to the dataframe
     location_Data_XY["curvature"] = curvatures
     
-    return location_Data_XY 
+    return location_Data_XY
+
+
+def filter_pit_laps(curvature_data, session_key, driver_number):
+    """Remove pit-in and pit-out laps after curvature has been calculated."""
+    data = curvature_data.copy()
+    data["date"] = pd.to_datetime(
+        data["date"],
+        format="ISO8601",
+        utc=True,
+    )
+
+    laps = get(
+        "laps",
+        session_key=session_key,
+        driver_number=driver_number,
+    )
+    laps["date_start"] = pd.to_datetime(
+        laps["date_start"],
+        format="ISO8601",
+        utc=True,
+    )
+    laps["lap_duration"] = pd.to_numeric(
+        laps["lap_duration"],
+        errors="coerce",
+    )
+    laps = laps.dropna(
+        subset=["lap_number", "date_start", "lap_duration"]
+    ).sort_values("lap_number")
+    laps["date_end"] = (
+        laps["date_start"]
+        + pd.to_timedelta(laps["lap_duration"], unit="s")
+    )
+
+    is_out_lap = laps["is_pit_out_lap"].fillna(False).astype(bool)
+    is_in_lap = is_out_lap.shift(-1, fill_value=False)
+    keep_laps = set(
+        laps.loc[
+            ~is_out_lap & ~is_in_lap,
+            "lap_number",
+        ].astype(int)
+    )
+
+    data["lap_number"] = pd.Series(
+        pd.NA,
+        index=data.index,
+        dtype="Int64",
+    )
+
+    for lap in laps.itertuples():
+        belongs_to_lap = (
+            (data["date"] >= lap.date_start)
+            & (data["date"] < lap.date_end)
+        )
+        data.loc[belongs_to_lap, "lap_number"] = int(lap.lap_number)
+
+    return data[data["lap_number"].isin(keep_laps)].copy()
 
 
 def identify_corners(curvature_data, curvature_threshold=0.001, min_corner_points=5, max_gap_points=5):
@@ -91,10 +147,101 @@ def identify_corners(curvature_data, curvature_threshold=0.001, min_corner_point
 
     return curvature_data
 
-def find_apex(corner, x, y):
-    # Find the approximate apex of a corner
-    pass
 
-def get_apex_velocity(apex_time, speed_data):
-    # Find speed closest to apex timestamp
-    pass
+def add_speed(curvature_data, session_key, driver_number):
+    """Add the nearest car_data speed to each location row."""
+    location = curvature_data.copy()
+    location["date"] = pd.to_datetime(
+        location["date"],
+        format="ISO8601",
+        utc=True,
+    )
+
+    car = get(
+        "car_data",
+        session_key=session_key,
+        driver_number=driver_number,
+    )
+    car["date"] = pd.to_datetime(
+        car["date"],
+        format="ISO8601",
+        utc=True,
+    )
+
+    location = location.sort_values("date")
+    car = car.sort_values("date")[["date", "speed"]]
+
+    location = pd.merge_asof(
+        location,
+        car,
+        on="date",
+        direction="nearest",
+        tolerance=pd.Timedelta(seconds=0.2),
+    )
+
+    return location
+
+
+def average_speed_by_corner(curvature_data):
+    """Return average, entry, and exit speed for each consecutive corner."""
+    data = curvature_data.copy()
+
+    # Mark where a new corner section starts.
+    starts_new_corner = (
+        data["corner"]
+        & (data["corner"].shift(fill_value=False) == False)
+    )
+
+    # Give each corner section a clean number: 1, 2, 3...
+    data["corner_number"] = starts_new_corner.cumsum()
+
+    # Rows outside corners have corner_number 0.
+    corner_rows = data[data["corner"] == True]
+
+    corner_speeds = corner_rows.groupby("corner_number").agg(
+        average_speed=("speed", "mean"),
+        entry_speed=("speed", lambda values: values.iloc[0]),
+        exit_speed=("speed", lambda values: values.iloc[-1]),
+    )
+    corner_speeds["speed_change"] = (
+        corner_speeds["exit_speed"] - corner_speeds["entry_speed"]
+    )
+
+    return corner_speeds.reset_index()
+
+
+def summarize_corner_speeds(curvature_data):
+    """Return overall average corner, entry, and exit speeds."""
+    corner_tables = average_speed_by_corner(curvature_data)
+    corner_rows = curvature_data[curvature_data["corner"] == True]
+
+    return pd.DataFrame([{
+        "average_corner_speed": corner_rows["speed"].mean(),
+        "average_entry_speed": corner_tables["entry_speed"].mean(),
+        "average_exit_speed": corner_tables["exit_speed"].mean(),
+        "average_speed_change": corner_tables["speed_change"].mean(),
+    }])
+
+
+def analyze_corner_speeds(
+    session_key,
+    driver_number,
+    curvature_threshold=0.0007,
+    min_corner_points=5,
+    max_gap_points=1,
+):
+    """Calculate curvature, filter pit laps, and return one summary row."""
+    data = calculate_curvature(session_key, driver_number)
+    data = filter_pit_laps(data, session_key, driver_number)
+    data = identify_corners(
+        data,
+        curvature_threshold=curvature_threshold,
+        min_corner_points=min_corner_points,
+        max_gap_points=max_gap_points,
+    )
+    data = add_speed(data, session_key, driver_number)
+
+    return summarize_corner_speeds(data)
+
+
+

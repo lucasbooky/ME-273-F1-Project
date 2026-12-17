@@ -9,12 +9,24 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import matplotlib.pyplot as plt
+import pandas as pd
 import requests
-from f1.compare_style import compare_race, list_races
+from f1.compare_style import (
+    compare_race,
+    list_races,
+    find_race,
+    get_top_drivers,
+)
+from f1.fetch import get_cached
 from f1.metrics import METRICS
+from f1.racing_Line_Curvature import analyze_corner_speeds
+from f1.racing_Line_Graph import plot_corners
 
 FIRST_YEAR = 2023            # OpenF1 does not have data before this
 DRIVER_COUNTS = [5, 10, 25]
+CORNER_THRESHOLD = 0.0007
+MIN_CORNER_POINTS = 5
+MAX_GAP_POINTS = 1
 
 
 def ask_year():
@@ -64,31 +76,119 @@ def ask_metric():
         print("Please type one of the numbers above.")
 
 
+def ask_analysis():
+    """Ask whether to compare braking or cornering analytics."""
+    print("\nAnalyses:")
+    print("  1. braking style")
+    print("  2. cornering analytics")
+    while True:
+        choice = input("Choose a number: ").strip()
+        if choice == "1":
+            return "braking"
+        if choice == "2":
+            return "cornering"
+        print("Please type 1 or 2.")
+
+
+def compare_cornering(year, race, count):
+    """Return cornering averages with driver names and graph top drivers."""
+    session_key, circuit = find_race(year, race)
+    prefix = f"{year}_{circuit.lower().replace(' ', '_')}"
+    driver_numbers = get_top_drivers(year, count)
+
+    drivers = get_cached(
+        f"{prefix}_drivers",
+        "drivers",
+        session_key=session_key,
+    )
+    names = dict(zip(drivers["driver_number"], drivers["name_acronym"]))
+    full_names = dict(zip(drivers["driver_number"], drivers["full_name"].str.title()))
+    entered = [num for num in driver_numbers if num in names]
+
+    if not entered:
+        raise ValueError("None of the top drivers took part in this race")
+
+    rows = []
+    for driver_number in entered:
+        summary = analyze_corner_speeds(
+            session_key,
+            driver_number,
+            curvature_threshold=CORNER_THRESHOLD,
+            min_corner_points=MIN_CORNER_POINTS,
+            max_gap_points=MAX_GAP_POINTS,
+        )
+        row = summary.iloc[0].to_dict()
+        row.update({
+            "driver_number": driver_number,
+            "driver": names[driver_number],
+            "full_name": full_names[driver_number],
+        })
+        rows.append(row)
+
+    table = pd.DataFrame(rows)
+    columns = [
+        "driver_number",
+        "driver",
+        "full_name",
+        "average_corner_speed",
+        "average_entry_speed",
+        "average_exit_speed",
+        "average_speed_change",
+    ]
+    table = table[columns].set_index("full_name")
+    table = table.drop(columns=["driver_number", "driver"])
+
+    top_driver = entered[0]
+    plot_corners(
+        session_key,
+        top_driver,
+        curvature_threshold=CORNER_THRESHOLD,
+        min_corner_points=MIN_CORNER_POINTS,
+        max_gap_points=MAX_GAP_POINTS,
+        title=(
+            f"{year} {circuit} - {full_names[top_driver]} Racing Line "
+            "and Cornering Speed"
+        ),
+    )
+
+    return circuit, table
+
+
 def main():
     print("F1 DRIVING STYLE COMPARISON")
     print("(The first time you run a race it downloads data, which can take a few minutes.)")
 
     while True:
         year = ask_year()
+        
         race = ask_race(year)
         if race is None:
             print(f"No race data found for {year}.")
             continue
         count = ask_driver_count()
-        metric = ask_metric()
+        analysis = ask_analysis()
 
         print("\nWorking... downloading and measuring each driver.")
         try:
-            table, _ = compare_race(year, race, count, metric)
+            if analysis == "braking":
+                metric = ask_metric()
+                table, _ = compare_race(year, race, count, metric)
+            else:
+                circuit, table = compare_cornering(year, race, count)
         except (ValueError, requests.RequestException) as error:
             print(f"\nCould not make the graph: {error}")
         else:
-            if len(table) < count:
+            if analysis == "braking" and len(table) < count:
                 print(f"\nNote: only {len(table)} of the top {count} drivers took part in this race.")
             print()
-            print(table.round(2).to_string(index=False))
-            print("\nShowing the graph. Close the window to continue.")
-            plt.show()
+            if analysis == "cornering":
+                print(f"\n{year} {circuit} - Top {count} Cornering Analytics")
+                print(table.round(2).to_string())
+            else:
+                print(table.round(2).to_string(index=False))
+            if analysis == "braking":
+                print("\nShowing the graph. Close the window to continue.")
+                plt.show()
 
         if input("\nCompare another race? (y/n): ").strip().lower() != "y":
             break
