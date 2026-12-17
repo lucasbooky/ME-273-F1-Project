@@ -131,3 +131,91 @@ def plot_comparison(table, title):
         fig.suptitle(f"{title.upper()}\n{table['laps_used'].iloc[0]} shared racing laps",
                      fontsize=16, fontweight="bold")
     return fig
+
+
+def plot_handling(table, title):
+    # Handling dashboard: score bars on the left, scatter of the two main numbers on the right.
+    # Top of the bar chart = most understeer-like.
+    second = teammate_flags(table)
+    with plt.rc_context(DARK_STYLE):
+        fig, (ax_bars, ax_dots) = plt.subplots(1, 2, figsize=(14, 5 + 0.3 * len(table)),
+                                               layout="constrained")
+
+        # Left: one bar per driver (extra room on both sides so the number labels fit)
+        limit = table["handling"].abs().max() * 1.35
+        ax_bars.set_xlim(-limit, limit)
+        for i, row in table.iterrows():
+            if pd.isna(row["handling"]):
+                ax_bars.text(0.02, i, "not enough racing laps", va="center", color=MUTED)
+                continue
+            ax_bars.barh(i, row["handling"], height=0.55, color=row["team_color"],
+                         hatch="///" if second[i] else None, edgecolor=PANEL, linewidth=0)
+            side = 1 if row["handling"] >= 0 else -1
+            ax_bars.text(row["handling"] + side * limit * 0.03, i, f"{row['handling']:+.2f}", va="center",
+                         ha="left" if side > 0 else "right", fontweight="bold")
+        ax_bars.axvline(0, color=MUTED, linewidth=1)
+        ax_bars.set_yticks(range(len(table)), table["driver"], fontsize=13, fontweight="bold", color=TEXT)
+        ax_bars.set_ylim(len(table) - 0.5, -0.5)
+        ax_bars.set_xlabel("◀ OVERSTEER-LIKE          handling score          UNDERSTEER-LIKE ▶")
+        ax_bars.set_title("Handling balance (proxy)", loc="left", fontweight="bold")
+        ax_bars.grid(axis="x", color=GRID, linewidth=0.8)
+        ax_bars.set_axisbelow(True)
+
+        # Right: where the slowest point is in the corner vs how much speed is lost getting there
+        for i, row in table.iterrows():
+            if pd.isna(row["handling"]):
+                continue
+            ax_dots.scatter(row["apex_position"], row["speed_scrub"], s=150, color=row["team_color"],
+                            marker="D" if second[i] else "o", edgecolors=TEXT, linewidths=1.2, zorder=3)
+            ax_dots.annotate(row["driver"], (row["apex_position"], row["speed_scrub"]),
+                             xytext=(10, 6), textcoords="offset points", fontweight="bold")
+        ax_dots.margins(0.2)
+        ax_dots.set_xlabel("Slowest point in the corner (0 = start, 1 = end), later →")
+        ax_dots.set_ylabel("Speed lost before the slowest point (fraction of entry speed)")
+        ax_dots.set_title("Top right = most understeer-like", loc="left", fontweight="bold")
+        ax_dots.grid(color=GRID, linewidth=0.8)
+
+        fig.suptitle(f"{title.upper()}\n{table['laps_used'].iloc[0]} shared racing laps",
+                     fontsize=16, fontweight="bold")
+    return fig
+
+
+def plot_style_dots(table, title):
+    # The combined dot plot: braking style on x, handling balance on y, one dot per driver.
+    # table needs columns driver, team_color, aggression, handling.
+    # If it also has a "race" column, each race is drawn as a small faint dot and the
+    # driver's average over all races as the big dot.
+    table = table.dropna(subset=["aggression", "handling"])       # drivers with too few laps have no dot
+    with plt.rc_context(DARK_STYLE):
+        fig, ax = plt.subplots(figsize=(10, 8), layout="constrained")
+
+        if "race" in table.columns:
+            ax.scatter(table["aggression"], table["handling"], s=35, c=table["team_color"], alpha=0.35)
+            average = table.groupby("driver").agg(aggression=("aggression", "mean"),
+                                                  handling=("handling", "mean"),
+                                                  team_color=("team_color", "first")).reset_index()
+        else:
+            average = table
+
+        for row in average.itertuples():
+            ax.scatter(row.aggression, row.handling, s=250, color=row.team_color,
+                       edgecolors=TEXT, linewidths=1.5, zorder=3)
+            ax.annotate(row.driver, (row.aggression, row.handling), xytext=(14, 8),
+                        textcoords="offset points", fontsize=13, fontweight="bold")
+
+        ax.axvline(0, color=MUTED, linewidth=1)
+        ax.axhline(0, color=MUTED, linewidth=1)
+        ax.margins(0.2)
+        left, right = ax.get_xlim()
+        bottom, top = ax.get_ylim()
+        for x, y, label, ha, va in [(right, top, "AGGRESSIVE + UNDERSTEER-LIKE", "right", "top"),
+                                    (left, top, "SMOOTH + UNDERSTEER-LIKE", "left", "top"),
+                                    (right, bottom, "AGGRESSIVE + OVERSTEER-LIKE", "right", "bottom"),
+                                    (left, bottom, "SMOOTH + OVERSTEER-LIKE", "left", "bottom")]:
+            ax.text(x, y, label, color=MUTED, fontsize=10, fontweight="bold", ha=ha, va=va)
+
+        ax.set_xlabel("◀ SMOOTH          braking aggression score          AGGRESSIVE ▶")
+        ax.set_ylabel("◀ OVERSTEER-LIKE          handling score          UNDERSTEER-LIKE ▶")
+        ax.set_title(title, fontsize=15, fontweight="bold")
+        ax.grid(color=GRID, linewidth=0.8)
+    return fig

@@ -21,6 +21,7 @@ from f1.fetch import get_cached
 from f1.metrics import METRICS
 from f1.racing_Line_Curvature import analyze_corner_speeds
 from f1.racing_Line_Graph import plot_corners
+from f1.style_map import style_map_race
 
 FIRST_YEAR = 2023            # OpenF1 does not have data before this
 DRIVER_COUNTS = [5, 10, 25]
@@ -79,15 +80,18 @@ def ask_metric():
 def ask_analysis():
     """Ask whether to compare braking or cornering analytics."""
     print("\nAnalyses:")
-    print("  1. braking style")
+    print("  1. driving style (braking or handling)")
     print("  2. cornering analytics")
+    print("  3. style map (braking + handling together)")
     while True:
         choice = input("Choose a number: ").strip()
         if choice == "1":
             return "braking"
         if choice == "2":
             return "cornering"
-        print("Please type 1 or 2.")
+        if choice == "3":
+            return "map"
+        print("Please type 1, 2 or 3.")
 
 
 def compare_cornering(year, race, count):
@@ -173,6 +177,8 @@ def main():
             if analysis == "braking":
                 metric = ask_metric()
                 table, _ = compare_race(year, race, count, metric)
+            elif analysis == "map":
+                table, _ = style_map_race(year, race, count)
             else:
                 circuit, table = compare_cornering(year, race, count)
         except (ValueError, requests.RequestException) as error:
@@ -186,7 +192,7 @@ def main():
                 print(table.round(2).to_string())
             else:
                 print(table.round(2).to_string(index=False))
-            if analysis == "braking":
+            if analysis != "cornering":
                 print("\nShowing the graph. Close the window to continue.")
                 plt.show()
 
